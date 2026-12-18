@@ -27,9 +27,15 @@ _load_env_file(BASE_DIR / ".env")
 @dataclass(frozen=True)
 class Settings:
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./shortener.db")
+    redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     id_offset: int = int(os.getenv("ID_OFFSET", "100000"))
+    negative_cache_ttl_seconds: int = int(os.getenv("NEGATIVE_CACHE_TTL_SECONDS", "60"))
+    click_flush_interval_seconds: int = int(
+        os.getenv("CLICK_FLUSH_INTERVAL_SECONDS", "10")
+    )
+    click_flush_batch_size: int = int(os.getenv("CLICK_FLUSH_BATCH_SIZE", "100"))
     reserved_aliases: frozenset[str] = frozenset(
-        {"health", "shorten", "stats", "docs", "redoc", "openapi.json"}
+        {"health", "shorten", "stats", "urls", "docs", "redoc", "openapi.json"}
     )
 
 

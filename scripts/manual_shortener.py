@@ -1,3 +1,5 @@
+import asyncio
+
 from app.core.exceptions import ShortenerError
 from app.core.shortener import encode_base62
 from app.db.database import SessionLocal, init_db
@@ -33,7 +35,7 @@ def main():
             code = input("Enter a short code to look up: ").strip()
             with SessionLocal() as db:
                 try:
-                    original = resolve_and_track_url(db, code)
+                    original = asyncio.run(resolve_and_track_url(db, None, code))
                     print(f"Original URL: {original}\n")
                 except ShortenerError as exc:
                     print(f"Error: {exc}\n")

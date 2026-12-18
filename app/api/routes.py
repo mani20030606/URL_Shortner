@@ -1,11 +1,14 @@
-from fastapi import APIRouter, Depends, Request, status
+import redis.asyncio as redis
+from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.db.redis import get_redis
 from app.schemas.url import ShortenRequest, ShortenResponse, URLStatsResponse
 from app.services.url_service import (
     create_short_url,
+    delete_short_url,
     get_url_stats,
     resolve_and_track_url,
 )
@@ -41,13 +44,31 @@ def shorten_url(
 
 
 @router.get("/stats/{short_code}", response_model=URLStatsResponse)
-def url_stats(short_code: str, db: Session = Depends(get_db)):
-    return get_url_stats(db, short_code)
+async def url_stats(
+    short_code: str,
+    db: Session = Depends(get_db),
+    cache: redis.Redis | None = Depends(get_redis),
+):
+    return await get_url_stats(db, cache, short_code)
+
+
+@router.delete("/urls/{short_code}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_url(
+    short_code: str,
+    db: Session = Depends(get_db),
+    cache: redis.Redis | None = Depends(get_redis),
+):
+    await delete_short_url(db, cache, short_code)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{short_code}")
-def redirect_to_url(short_code: str, db: Session = Depends(get_db)):
-    original_url = resolve_and_track_url(db, short_code)
+async def redirect_to_url(
+    short_code: str,
+    db: Session = Depends(get_db),
+    cache: redis.Redis | None = Depends(get_redis),
+):
+    original_url = await resolve_and_track_url(db, cache, short_code)
     return RedirectResponse(
         url=original_url,
         status_code=status.HTTP_307_TEMPORARY_REDIRECT,

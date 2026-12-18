@@ -1,9 +1,13 @@
+import asyncio
+
+import fakeredis.aioredis
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.database import Base, get_db
+from app.db.redis import get_redis
 from app.main import app
 from app.models.url import URL  # noqa: F401 - registers URL table on Base.metadata
 
@@ -31,7 +35,14 @@ def db_session(testing_session_factory):
 
 
 @pytest.fixture()
-def client(testing_session_factory):
+def fake_redis():
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    yield client
+    asyncio.run(client.aclose())
+
+
+@pytest.fixture()
+def client(testing_session_factory, fake_redis, monkeypatch):
     def override_get_db():
         db = testing_session_factory()
         try:
@@ -39,7 +50,20 @@ def client(testing_session_factory):
         finally:
             db.close()
 
+    async def fake_init_redis():
+        return fake_redis
+
+    async def fake_close_redis():
+        return None
+
+    # Keep lifespan isolated from live Supabase / external Redis during tests
+    monkeypatch.setattr("app.main.SessionLocal", testing_session_factory)
+    monkeypatch.setattr("app.main.init_redis", fake_init_redis)
+    monkeypatch.setattr("app.main.close_redis", fake_close_redis)
+    monkeypatch.setattr("app.main.get_redis", lambda: fake_redis)
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_redis] = lambda: fake_redis
 
     with TestClient(app) as test_client:
         yield test_client
