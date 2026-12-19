@@ -16,11 +16,12 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
+# Alembic runs synchronously (psycopg 3 / pysqlite), the app uses async drivers.
 # Escape '%' for configparser interpolation in case a DB password contains '%'
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+config.set_main_option("sqlalchemy.url", settings.sync_database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
-is_sqlite = settings.database_url.startswith("sqlite")
+is_sqlite = settings.sync_database_url.startswith("sqlite")
 
 
 def run_migrations_offline() -> None:

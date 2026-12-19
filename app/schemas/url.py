@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 
 class ShortenRequest(BaseModel):
@@ -11,7 +11,15 @@ class ShortenRequest(BaseModel):
         max_length=16,
         pattern=r"^[A-Za-z0-9_-]+$",
     )
-    expires_in_seconds: int | None = Field(default=None, gt=0)
+    expires_in_seconds: int | None = Field(default=None, gt=0, le=10 * 365 * 24 * 3600)
+
+    @field_validator("original_url")
+    @classmethod
+    def _fits_column(cls, value: HttpUrl) -> HttpUrl:
+        # The DB column is VARCHAR(2048): reject early with a 422, not a 500.
+        if len(str(value)) > 2048:
+            raise ValueError("URL must be at most 2048 characters")
+        return value
 
 
 class ShortenResponse(BaseModel):
@@ -19,6 +27,9 @@ class ShortenResponse(BaseModel):
     short_url: str
     original_url: str
     expires_at: datetime | None = None
+    management_token: str = Field(
+        description="Shown once. Send as 'Authorization: Bearer <token>' to delete this link."
+    )
 
 
 class URLStatsResponse(BaseModel):

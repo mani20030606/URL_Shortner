@@ -1,35 +1,51 @@
-from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from collections.abc import AsyncIterator
+
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import settings
-
-connect_args = (
-    {"check_same_thread": False}
-    if settings.database_url.startswith("sqlite")
-    else {}
-)
-
-engine = create_engine(
-    settings.database_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-)
-
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 class Base(DeclarativeBase):
     pass
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+def build_engine(url: str) -> AsyncEngine:
+    """Create an async engine; DB I/O never blocks the event loop."""
+    if url.startswith("sqlite"):
+        return create_async_engine(url, connect_args={"check_same_thread": False})
 
-def init_db():
+    return create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_recycle=1800,
+        # Supabase/PgBouncer in transaction mode can't use prepared statements.
+        connect_args={"statement_cache_size": 0},
+    )
+
+
+engine = build_engine(settings.async_database_url)
+
+# expire_on_commit=False: objects stay readable after commit without an
+# implicit (and in async, illegal) lazy reload.
+SessionLocal = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+
+
+async def get_db() -> AsyncIterator[AsyncSession]:
+    async with SessionLocal() as db:
+        yield db
+
+
+async def init_db() -> None:
+    """Create tables directly (local scripts only; production uses Alembic)."""
     import app.models.url  # noqa: F401 - registers URL table on Base.metadata
 
-    Base.metadata.create_all(bind=engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)

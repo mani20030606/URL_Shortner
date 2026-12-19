@@ -1,7 +1,7 @@
 import logging
+import time
 
 import redis.asyncio as redis
-from redis.exceptions import RedisError
 
 from app.core.config import settings
 
@@ -10,28 +10,55 @@ logger = logging.getLogger(__name__)
 redis_client: redis.Redis | None = None
 
 
-async def init_redis() -> redis.Redis | None:
-    """Initialize the shared async Redis client and verify connectivity."""
+class CircuitBreaker:
+    """Skip Redis entirely for a cooldown period after a failure.
+
+    Without this, every request during a Redis outage would wait for a socket
+    timeout before falling back to the database.
+    """
+
+    def __init__(self, cooldown_seconds: float) -> None:
+        self.cooldown_seconds = cooldown_seconds
+        self._open_until = 0.0
+
+    @property
+    def is_open(self) -> bool:
+        return time.monotonic() < self._open_until
+
+    def record_failure(self, exc: Exception) -> None:
+        if not self.is_open:
+            logger.warning(
+                "Redis error (%s); bypassing Redis for %.1fs", exc, self.cooldown_seconds
+            )
+        self._open_until = time.monotonic() + self.cooldown_seconds
+
+    def reset(self) -> None:
+        self._open_until = 0.0
+
+
+breaker = CircuitBreaker(settings.redis_circuit_cooldown_seconds)
+
+
+async def init_redis() -> redis.Redis:
+    """Create the shared client. It is created even if Redis is down right now:
+    redis-py reconnects on the next command, so the app recovers by itself."""
     global redis_client
-    client = redis.from_url(
+    redis_client = redis.from_url(
         settings.redis_url,
         encoding="utf-8",
         decode_responses=True,
-        socket_connect_timeout=2.0,
-        socket_timeout=2.0,
+        socket_connect_timeout=settings.redis_socket_timeout_seconds,
+        socket_timeout=settings.redis_socket_timeout_seconds,
+        health_check_interval=30,
     )
     try:
-        await client.ping()
-        redis_client = client
-    except RedisError as exc:
-        logger.warning("Redis unavailable at startup (%s); falling back to DB", exc)
-        await client.aclose()
-        redis_client = None
+        await redis_client.ping()
+    except redis.RedisError as exc:
+        breaker.record_failure(exc)
     return redis_client
 
 
 async def close_redis() -> None:
-    """Close the shared Redis connection pool cleanly on shutdown."""
     global redis_client
     if redis_client is not None:
         await redis_client.aclose()
@@ -39,5 +66,5 @@ async def close_redis() -> None:
 
 
 def get_redis() -> redis.Redis | None:
-    """FastAPI dependency returning the active Redis client, or None if unavailable."""
+    """FastAPI dependency returning the shared Redis client (None if not initialised)."""
     return redis_client
